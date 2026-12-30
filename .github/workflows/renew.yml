@@ -70,14 +70,18 @@ jobs:
     - name: Download proxy list
       env:
         WEBSHARE_PROXY_LIST_URL: ${{ secrets.WEBSHARE_PROXY_LIST_URL }}
+        WEBSHARE_PROXIES: ${{ secrets.WEBSHARE_PROXIES }}
       run: |
-        if [ -n "$WEBSHARE_PROXY_LIST_URL" ]; then
+        if [ -n "$WEBSHARE_PROXIES" ]; then
+          printf '%s\n' "$WEBSHARE_PROXIES" > proxies.txt
+          echo "Proxy list written from secret. Lines: $(wc -l < proxies.txt)"
+        elif [ -n "$WEBSHARE_PROXY_LIST_URL" ]; then
           echo "Downloading Webshare proxy list..."
           PROXY_URL="$(printf '%s' "$WEBSHARE_PROXY_LIST_URL" | tr -d '[:space:]')"
           curl -fsSL -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36" --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$PROXY_URL" -o proxies.txt
           echo "Proxy list downloaded. Lines: $(wc -l < proxies.txt)"
         else
-          echo "WEBSHARE_PROXY_LIST_URL is empty, running without Webshare proxy."
+          echo "No Webshare proxy configured, running without proxy."
         fi
 
     - name: Syntax Check
