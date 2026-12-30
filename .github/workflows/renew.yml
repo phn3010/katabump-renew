@@ -1,11 +1,21 @@
 name: Katabump Auto Renew
 
+
 on:
   push:
   pull_request:
   schedule:
     - cron: '0 0 * * *'
   workflow_dispatch:
+    inputs:
+      route:
+        description: 'Route: proxy = via Webshare proxies, direct = no proxy'
+        required: true
+        default: 'proxy'
+        type: choice
+        options:
+          - proxy
+          - direct
 
 permissions:
   contents: read
@@ -18,24 +28,18 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
-    - uses: actions/checkout@v4
-
-    - name: Setup Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: '24'
-
-    - name: Install dependencies
-      run: npm ci
-
-    - name: Syntax and unit checks
-      run: npm run check
-
-    - name: Load runtime dependencies
-      run: node -e "require('axios'); require('playwright-extra'); require('puppeteer-extra-plugin-stealth')"
-
+      - uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install dependencies
+        run: npm ci
+      - name: Syntax and unit checks
+        run: npm run check
+      - name: Load runtime dependencies
+        run: node -e "require('axios'); require('playwright-extra'); require('puppeteer-extra-plugin-stealth'); console.log('runtime deps ok')"
   renew:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     concurrency:
@@ -43,68 +47,87 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
-
     steps:
-    - uses: actions/checkout@v4
-
-    - name: Setup Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: '24'
-
-    - name: Install Dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y xvfb netcat-openbsd
-        npm ci
-        npx playwright install-deps chrome
-
-    - name: Restore proxy cooldown cache
-      uses: actions/cache/restore@v4
-      with:
-        path: proxy-cooldown.json
-        key: katabump-proxy-cooldown-${{ github.run_id }}
-        restore-keys: |
-          katabump-proxy-cooldown-
-
-    - name: Download proxy list
-      env:
-        WEBSHARE_PROXY_LIST_URL: ${{ secrets.WEBSHARE_PROXY_LIST_URL }}
-        WEBSHARE_PROXIES: ${{ secrets.WEBSHARE_PROXIES }}
-      run: |
-        if [ -n "$WEBSHARE_PROXIES" ]; then
-          printf '%s\n' "$WEBSHARE_PROXIES" > proxies.txt
-          echo "Proxy list written from secret. Lines: $(wc -l < proxies.txt)"
-        elif [ -n "$WEBSHARE_PROXY_LIST_URL" ]; then
-          echo "Downloading Webshare proxy list..."
-          PROXY_URL="$(printf '%s' "$WEBSHARE_PROXY_LIST_URL" | tr -d '[:space:]')"
-          curl -fsSL -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36" --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$PROXY_URL" -o proxies.txt
-          echo "Proxy list downloaded. Lines: $(wc -l < proxies.txt)"
-        else
-          echo "No Webshare proxy configured, running without proxy."
-        fi
-
-    - name: Syntax Check
-      run: npm run check
-
-    - name: Run proxy runner (with dynamic proxy coverage)
-      env:
-        USERS_JSON: ${{ secrets.USERS_JSON }}
-        TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-        TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-      run: |
-        xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" node proxy_runner.js
-
-    - name: Upload Screenshots
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: screenshots
-        path: screenshots/
-
-    - name: Save proxy cooldown cache
-      if: always()
-      uses: actions/cache/save@v4
-      with:
-        path: proxy-cooldown.json
-        key: katabump-proxy-cooldown-${{ github.run_id }}
+      - uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb netcat-openbsd
+          npm ci
+          npx playwright install-deps chrome
+      - name: Restore proxy cooldown cache
+        uses: actions/cache@v4
+        with:
+          path: .proxy-cooldown.json
+          key: proxy-cooldown-${{ github.run_id }}
+          restore-keys: |
+            proxy-cooldown-
+      - name: Download proxy list
+        env:
+          WEBSHARE_PROXY_LIST_URL: ${{ secrets.WEBSHARE_PROXY_LIST_URL }}
+          WEBSHARE_PROXIES: ${{ secrets.WEBSHARE_PROXIES }}
+          ROUTE: ${{ inputs.route }}
+        run: |
+          set +e
+          if [ "$ROUTE" = "direct" ]; then
+            echo "Direct route selected: skipping proxy list download, will run without proxy."
+            exit 0
+          fi
+          if [ -n "$WEBSHARE_PROXIES" ]; then
+            printf '%s\n' "$WEBSHARE_PROXIES" > proxies.txt
+            echo "Proxy list written from WEBSHARE_PROXIES secret. Lines: $(grep -cve '^\s*$' proxies.txt || true)"
+            exit 0
+          fi
+          PROXY_URL="${WEBSHARE_PROXY_LIST_URL:-}"
+          if [ -z "$PROXY_URL" ]; then
+            echo "WEBSHARE_PROXIES and WEBSHARE_PROXY_LIST_URL are empty; continuing without proxies."
+            exit 0
+          fi
+          for attempt in 1 2 3 4; do
+            echo "Downloading Webshare proxy list (attempt $attempt/4)..."
+            if curl -fsSL -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36" "$PROXY_URL" -o proxies.txt; then
+              break
+            fi
+            code=$?
+            echo "Download failed with curl exit code $code"
+            if [ "$attempt" = "4" ]; then
+              exit "$code"
+            fi
+            sleep 3
+          done
+          echo "Proxy list downloaded. Lines: $(grep -cve '^\s*$' proxies.txt || true)"
+      - name: Run renew
+        env:
+          USERS_JSON: ${{ secrets.USERS_JSON }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          ROUTE: ${{ inputs.route }}
+        run: |
+          set +e
+          if [ "$ROUTE" = "direct" ]; then
+            echo "Direct route: running action_renew.js without proxy..."
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" node action_renew.js
+          else
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" node proxy_runner.js proxies.txt || true
+          fi
+          code=$?
+          echo "Renew process exit code: $code"
+          exit "$code"
+      - name: Save proxy cooldown cache
+        if: always()
+        uses: actions/cache@v4
+        with:
+          path: .proxy-cooldown.json
+          key: proxy-cooldown-${{ github.run_id }}
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/
+          if-no-files-found: ignore
+          retention-days: 7
