@@ -92,6 +92,38 @@ process.env.NO_PROXY = 'localhost,127.0.0.1';
 
 const HTTP_PROXY = process.env.HTTP_PROXY;
 const TARGET_LOGIN_URL = 'https://dashboard.katabump.com/auth/login';
+const COOKIE_FILE = process.env.COOKIE_FILE || path.join(__dirname, 'cookies', 'katabump.json');
+
+async function loadSavedCookies(context) {
+    try {
+        if (!fs.existsSync(COOKIE_FILE)) return 0;
+        const raw = fs.readFileSync(COOKIE_FILE, 'utf-8').trim();
+        if (!raw) return 0;
+        const parsed = JSON.parse(raw);
+        const list = Array.isArray(parsed) ? parsed : (parsed.cookies || []);
+        const cookies = list.filter(c => c && c.name && c.value && /katabump\.com$/i.test(String(c.domain || '').replace(/^\./, '')));
+        if (!cookies.length) return 0;
+        await context.addCookies(cookies);
+        console.log(`[cookie] 已载入保存的登录 cookie ${cookies.length} 条`);
+        return cookies.length;
+    } catch (e) {
+        console.log('[cookie] 载入保存 cookie 失败，继续正常登录:', e.message);
+        return 0;
+    }
+}
+
+async function saveCookies(context) {
+    try {
+        if (!context) return;
+        const cookies = (await context.cookies()).filter(c => /katabump\.com$/i.test(String(c.domain || '').replace(/^\./, '')));
+        if (!cookies.length) return;
+        fs.mkdirSync(path.dirname(COOKIE_FILE), { recursive: true });
+        fs.writeFileSync(COOKIE_FILE, JSON.stringify(cookies, null, 2), 'utf-8');
+        console.log(`[cookie] 已保存登录 cookie ${cookies.length} 条供下次复用`);
+    } catch (e) {
+        console.log('[cookie] 保存 cookie 失败:', e.message);
+    }
+}
 const CHROME_BOOT_TIMEOUT_MIN_MS = 10_000;
 const CHROME_BOOT_TIMEOUT_MAX_MS = 90_000;
 const CHROME_BOOT_TIMEOUT_DEFAULT_MS = 35_000;
@@ -476,6 +508,7 @@ async function ensureCdpAnchorPage(browser) {
 async function prepareCdpAccountPage(browser) {
     const { context } = await ensureCdpAnchorPage(browser);
     await context.clearCookies();
+    await loadSavedCookies(context);
 
     // 先创建账号页，确保 Chrome 始终保留 anchor page，不关闭最后一个窗口。
     const page = await context.newPage();
@@ -1884,13 +1917,20 @@ async function runMain() {
             page = preparedPage.page;
 
             // 1. 访问登录页
-            console.log('访问登录页面...');
-            await page.goto(TARGET_LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
-            await page.evaluate(() => {
-                try { localStorage.clear(); } catch (e) { }
-                try { sessionStorage.clear(); } catch (e) { }
-            }).catch(() => {});
-            await page.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+            console.log('访问 dashboard（有保存登录状态则直接进入）...');
+            await page.goto('https://dashboard.katabump.com/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await page.waitForTimeout(2000);
+            const alreadyLoggedIn = /dashboard\.katabump\.com/i.test(page.url()) && !/auth\/login/i.test(page.url());
+            if (alreadyLoggedIn) {
+                console.log('[cookie] 保存的登录状态有效，已进入 dashboard，跳过登录和 Turnstile。');
+            } else {
+                await page.goto(TARGET_LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+                await page.evaluate(() => {
+                    try { localStorage.clear(); } catch (e) { }
+                    try { sessionStorage.clear(); } catch (e) { }
+                }).catch(() => {});
+                await page.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+            }
 
             // 登录页 Turnstile 严格状态机：
             // widget 健康 → 点击 → 等 token → token 有值才提交
@@ -1907,7 +1947,7 @@ async function runMain() {
             } catch (e) { }
 
             // 3 轮完整尝试（就绪+单次点击+15s等待），全局 180s
-            const turnstileResult = await solveLoginTurnstile(page, 180000);
+            const turnstileResult = alreadyLoggedIn ? { ok: true, state: 'cookie_session' } : await solveLoginTurnstile(page, 180000);
             if (!turnstileResult.ok) {
                 const state = turnstileResult.state || 'turnstile_token_missing';
                 console.error(`   >> ⚠️ Turnstile 未通过。state=${state} message=${turnstileResult.message}`);
@@ -1927,7 +1967,7 @@ async function runMain() {
                 shouldStopAllUsers = true;
                 // break removed - let unified finalize handle
             }
-            if (!stopCurrentUser && !shouldStopAllUsers) {
+            if (!alreadyLoggedIn && !stopCurrentUser && !shouldStopAllUsers) {
                 console.log(`[登录阶段] state=${turnstileResult.state}，可以填写凭据并提交。`);
 
                 console.log('正在输入凭据...');
@@ -2571,6 +2611,7 @@ async function runMain() {
             runStatus = 'error';
             blockMessage = err.message;
         } finally {
+            await saveCookies(context);
             const cleanupResult = await finalizeAccountResources({
                 page,
                 context,
