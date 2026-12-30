@@ -420,7 +420,8 @@ function buildHttpProxy(parsed) {
 }
 
 function proxyKey(parsed) {
-    return `${parsed.ip}:${parsed.port}`;
+    const user = parsed.username || parsed.user || '';
+    return user ? `${parsed.ip}:${parsed.port}:${user}` : `${parsed.ip}:${parsed.port}`;
 }
 
 function buildChildEnv(parsed, baseEnv) {
@@ -464,7 +465,10 @@ function emitGithubMask(proxyUrl, env = process.env, logger = console.log) {
 
 function safeProxyId(parsed) {
     if (!parsed || !parsed.valid) return 'invalid';
-    return `${parsed.ip}:${parsed.port}`;
+    const user = parsed.username || parsed.user || '';
+    const match = user.match(/(-\d+|-rotate)$/i);
+    const tag = match ? match[1] : (user ? `...${user.slice(-4)}` : '');
+    return tag ? `${parsed.ip}:${parsed.port}(${tag})` : `${parsed.ip}:${parsed.port}`;
 }
 
 // ============================================================
@@ -535,11 +539,7 @@ function buildProxyCandidateQueue(proxies, cooldowns, attemptedProxyKeys = new S
         candidates.push(parsed);
     }
 
-    // 只在本轮建队列时洗牌一次，之后按队列顺序遍历。
-    for (let i = candidates.length - 1; i > 0; i--) {
-        const j = crypto.randomInt(i + 1);
-        [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
-    }
+    // 保留 proxies.txt 中的顺序（Secret 中 GB、DE 在前），不洗牌。
     return candidates;
 }
 
