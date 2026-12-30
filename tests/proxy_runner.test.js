@@ -156,8 +156,10 @@ function tests() {
                 continue;
             }
             assert.strictEqual(built, `http://${parsed.username ? `${encodeURIComponent(parsed.username)}:${encodeURIComponent(parsed.password)}@` : ''}${parsed.ip}:${parsed.port}`);
-            assert.strictEqual(mod.proxyKey(parsed), `${parsed.ip}:${parsed.port}`);
-            assert.strictEqual(mod.safeProxyId(parsed), `${parsed.ip}:${parsed.port}`);
+            assert.strictEqual(mod.proxyKey(parsed), parsed.username ? `${parsed.ip}:${parsed.port}:${parsed.username}` : `${parsed.ip}:${parsed.port}`);
+            const tagMatch = (parsed.username || '').match(/(-\d+|-rotate)$/i);
+            const tag = tagMatch ? tagMatch[1] : (parsed.username ? `...${parsed.username.slice(-4)}` : '');
+            assert.strictEqual(mod.safeProxyId(parsed), tag ? `${parsed.ip}:${parsed.port}(${tag})` : `${parsed.ip}:${parsed.port}`);
         }
     }
 
@@ -280,9 +282,9 @@ function tests() {
         mod.parseProxyLine('1.1.1.1:8080:user:pass')
     ];
     const queue = mod.buildProxyCandidateQueue(queueProxies, {
-        '2.2.2.2:8080': { until: Math.floor(Date.now() / 1000) + 3600 }
-    }, new Set(['3.3.3.3:8080']));
-    assert.deepStrictEqual(queue.map(item => mod.proxyKey(item)), ['1.1.1.1:8080']);
+        '2.2.2.2:8080:user': { until: Math.floor(Date.now() / 1000) + 3600 }
+    }, new Set(['3.3.3.3:8080:user']));
+    assert.deepStrictEqual(queue.map(item => mod.proxyKey(item)), ['1.1.1.1:8080:user']);
     assert.strictEqual(mod.getMaxProxyAttempts(10, null), 10);
     assert.strictEqual(mod.getMaxProxyAttempts(10, 4), 4);
 
@@ -297,13 +299,13 @@ function tests() {
         '2026-07-25T04:00:00.000Z'
     );
     const restoredCooldowns = {
-        '4.4.4.4:8080': { until: Math.floor(Date.now() / 1000) + 3600, reason: 'restored' }
+        '4.4.4.4:8080:user': { until: Math.floor(Date.now() / 1000) + 3600, reason: 'restored' }
     };
     const restoredQueue = mod.buildProxyCandidateQueue([
         mod.parseProxyLine('4.4.4.4:8080:user:pass'),
         mod.parseProxyLine('5.5.5.5:8080:user:pass')
     ], restoredCooldowns);
-    assert.deepStrictEqual(restoredQueue.map(item => mod.proxyKey(item)), ['5.5.5.5:8080']);
+    assert.deepStrictEqual(restoredQueue.map(item => mod.proxyKey(item)), ['5.5.5.5:8080:user']);
 
     // 缓存恢复后仍按冷却状态过滤，而不是把已冷却代理重新放回随机池。
     const originalExistsSync = fs.existsSync;
